@@ -307,6 +307,7 @@ impl App {
             ShowWindow(self.window, SW_RESTORE);
             SetForegroundWindow(self.window);
         }
+        settings_window::ensure_built();
     }
 
     fn hide(&self) {
