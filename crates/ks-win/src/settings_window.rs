@@ -537,6 +537,11 @@ pub fn frame_window() -> Option<HWND> {
     ui().map(|ui| ui.window)
 }
 
+/// Ensures the window's controls are built when it is already visible on screen.
+pub fn ensure_built() {
+    with_ui(|ui| ui.ensure_built());
+}
+
 /// `present`'s theme step: a window that follows the system asks again each time it is brought forward.
 pub fn refresh_theme() {
     with_ui(|ui| {
@@ -646,12 +651,18 @@ impl Ui {
                 }
                 None
             }
-            WM_WINDOWPOSCHANGED if self.has_backdrop() => {
+            WM_WINDOWPOSCHANGED => {
                 // SAFETY: for this message `lparam` points at the structure the system gave.
                 let flags = unsafe { (*lparam.pointer::<WINDOWPOS>()).flags };
-                if flags & SWP_SHOWWINDOW != 0 {
+                // SAFETY: a plain visibility query on our own window.
+                let visible = unsafe { IsWindowVisible(self.window) } != 0;
+                if should_build_on_window_pos_changed(self.built.get(), flags, visible) {
                     self.build();
                 }
+                None
+            }
+            WM_PAINT => {
+                self.ensure_built();
                 None
             }
             WM_SIZE => {
@@ -804,6 +815,14 @@ impl Ui {
         }
         self.backdrop.set(shown);
         w32::set_clip_children(self.window, shown == WindowBackdrop::Solid);
+    }
+
+    /// Builds the controls if the frame is visible on screen and not built yet.
+    fn ensure_built(&self) {
+        // SAFETY: a plain visibility query on our own window.
+        if !self.built.get() && unsafe { IsWindowVisible(self.window) } != 0 {
+            self.build();
+        }
     }
 
     /// Makes the controls of the frame and of the page that is open.
@@ -976,6 +995,9 @@ impl Ui {
             return;
         }
         let Some(resources) = self.resources.borrow().as_ref().map(|resources| (resources.brushes.sidebar, resources.brushes.background, resources.brushes.palette)) else {
+            let brush = w32::solid_brush(self.palette().background);
+            w32::fill_rect(hdc, &w32::client_rect(self.window), brush);
+            w32::delete_object(brush);
             return;
         };
         let (sidebar, background, palette) = resources;
@@ -1927,6 +1949,7 @@ impl Ui {
             ShowWindow(self.window, windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE);
             windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.window);
         }
+        self.ensure_built();
     }
 
     fn pick_executable(&self) {
@@ -3019,5 +3042,23 @@ impl Builder<'_> {
         let details = self.section("Диагностика Win32 backend", vec![Node::List { hwnd: text, height, top: 0, fill: false }, buttons]);
         let license = self.label("Лицензия: GNU GPL-3.0-or-later · https://github.com/olegius88/keyswitch", LabelStyle::Muted, 0, 0);
         vec![details, license]
+    }
+}
+
+fn should_build_on_window_pos_changed(built: bool, flags: u32, visible: bool) -> bool {
+    !built && (flags & SWP_SHOWWINDOW != 0 || visible)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_pos_changed_builds_when_visible_even_without_show_flag() {
+        assert!(should_build_on_window_pos_changed(false, SWP_SHOWWINDOW, false));
+        assert!(should_build_on_window_pos_changed(false, 0, true));
+        assert!(!should_build_on_window_pos_changed(false, 0, false));
+        assert!(!should_build_on_window_pos_changed(true, SWP_SHOWWINDOW, true));
     }
 }
